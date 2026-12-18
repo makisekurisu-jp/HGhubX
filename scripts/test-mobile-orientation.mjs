@@ -17,6 +17,7 @@ function verifyAndroidSplashPatch() {
   const splashScript = path.join(root, "scripts", "patch-android-splash.mjs");
   const splashSrc = readFileSync(splashScript, "utf8");
   for (const expectedHash of [
+    "9c299f3708da366bd7b17fe181ff77a213ace1a66af1a244ca5122944fd00d7e",
     "1cdbf16f3740c43773978ac08d2e8d3856698cf453253a61271cef579938df74",
     "ef1281def7960b21babd37fa7a17f53eaa4edc8d0e31392fef78dc05a9c2fe6b",
     "e75fe9108882924903bf834f5ddee4359b90b5ac9d234d4a0824f63ad7396dc1",
@@ -85,6 +86,11 @@ class MainActivity : TauriActivity() {
       patchedOnce.includes("if (portraitWaitPending || portraitWaiter != null)"),
       "onStop must restore orientation when portraitWaitPending or portraitWaiter is active",
     );
+    assert.ok(patchedOnce.includes("resetWebViewPageScale(currentWebView())"), "PiP exit must reset WebView page scale");
+    assert.ok(patchedOnce.includes("setSupportZoom(false)"), "page-scale reset must disable WebView zoom support");
+    const indexCss = readFileSync(path.join(root, "src", "index.css"), "utf8");
+    assert.ok(/\.scroll-y \{[^}]*touch-action: pan-y;/.test(indexCss), ".scroll-y must block pinch-zoom via touch-action: pan-y");
+    assert.ok(/\.scroll-x \{[^}]*touch-action: pan-x pan-y;/.test(indexCss), ".scroll-x must block pinch-zoom while keeping horizontal pan");
     assert.ok(patchedOnce.includes("override fun onStop()"), "MainActivity.kt must override onStop()");
     assert.ok(patchedOnce.includes("override fun onDestroy()"), "MainActivity.kt must override onDestroy()");
 
