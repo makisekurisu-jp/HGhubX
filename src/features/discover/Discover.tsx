@@ -4,7 +4,7 @@ import { memo, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef,
 import { api, catalogSortDefaultKey, fmt, isMobile } from "../../shared/api/api";
 import type { Post, TagGroup, TopicCard, TopicDetail, VideoCard } from "../../shared/api/types";
 import { ACTION_TOAST_SLOT, useNavigationActions, useSourceState, useToast } from "../../shared/model/store";
-import { MAX_BLOCKED_TAGS, MAX_PINNED_TAGS, MAX_TAG_LENGTH, useContentPreferences } from "../../shared/model/contentPreferences";
+import { MAX_BLOCKED_TAGS, MAX_PINNED_TAGS, MAX_PINNED_TOPICS, MAX_TAG_LENGTH, pinnedTopicsForSource, useContentPreferences, type PinnedTopic } from "../../shared/model/contentPreferences";
 import { AUTO_LOAD_EMPTY_PAGE_LIMIT, useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
 import { Masonry, MediaCard, VirtualMediaGrid } from "../../shared/ui/cards";
 import { FilteredContent } from "../../shared/ui/FilteredContent";
@@ -169,14 +169,220 @@ function RefreshStatus({ loading, error, onRetry }: { loading: boolean; error: s
   </div>;
 }
 
+
+const PIN_HOLD_MS = 600;
+const PIN_MOVE_PX = 10;
+
+/** Tap opens; a deliberate hold (or single tap in manage mode) toggles the pin. Shared by tag chips and collection cards. */
+function usePinHold(editing: boolean, onTogglePin: () => void) {
+  const [pressing, setPressing] = useState(false);
+  const timer = useRef<number | null>(null);
+  const origin = useRef<{ x: number; y: number } | null>(null);
+  const longPressed = useRef(false);
+  const suppressClick = useRef(false);
+  const toggleRef = useRef(onTogglePin);
+  toggleRef.current = onTogglePin;
+
+  const clearTimer = useCallback(() => {
+    if (timer.current !== null) {
+      window.clearTimeout(timer.current);
+      timer.current = null;
+    }
+  }, []);
+  const cancelHold = useCallback(() => {
+    clearTimer();
+    origin.current = null;
+    setPressing(false);
+  }, [clearTimer]);
+
+  useEffect(() => () => clearTimer(), [clearTimer]);
+
+  const pointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (editing) return;
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    clearTimer();
+    longPressed.current = false;
+    suppressClick.current = false;
+    origin.current = { x: event.clientX, y: event.clientY };
+    setPressing(true);
+    timer.current = window.setTimeout(() => {
+      timer.current = null;
+      longPressed.current = true;
+      suppressClick.current = true;
+      origin.current = null;
+      setPressing(false);
+      triggerHaptic("medium");
+      toggleRef.current();
+    }, PIN_HOLD_MS);
+  };
+  const pointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (longPressed.current || !origin.current) return;
+    if (Math.hypot(event.clientX - origin.current.x, event.clientY - origin.current.y) > PIN_MOVE_PX) cancelHold();
+  };
+  const pointerUp = () => {
+    clearTimer();
+    origin.current = null;
+    setPressing(false);
+  };
+  const pointerCancel = () => {
+    cancelHold();
+    longPressed.current = false;
+    suppressClick.current = false;
+  };
+  /** Returns true when the click was consumed by pin handling and must not open the item. */
+  const consumeClick = (event: ReactMouseEvent<HTMLButtonElement>): boolean => {
+    if (editing) {
+      triggerHaptic("tap");
+      toggleRef.current();
+      return true;
+    }
+    if (suppressClick.current) {
+      suppressClick.current = false;
+      event.preventDefault();
+      event.stopPropagation();
+      return true;
+    }
+    return false;
+  };
+  const useMobileHold = isMobile && !editing;
+  const holdProps = {
+    onPointerDown: useMobileHold ? pointerDown : undefined,
+    onPointerMove: useMobileHold ? pointerMove : undefined,
+    onPointerUp: useMobileHold ? pointerUp : undefined,
+    onPointerCancel: useMobileHold ? pointerCancel : undefined,
+    onPointerLeave: useMobileHold ? cancelHold : undefined,
+  };
+  return { pressing, holdProps, consumeClick };
+}
+
+/** Pinned-collection chip on the board; same pill as a pinned tag chip. */
+const TopicPinChip = memo(function TopicPinChip({ topic, editing = false, onOpen, onTogglePin }: {
+  topic: PinnedTopic; editing?: boolean;
+  /** Passed by TopicsPage to invalidate memoization on locale switches. */
+  locale: string;
+  onOpen: (topic: PinnedTopic) => void; onTogglePin: (topic: PinnedTopic) => void;
+}) {
+  const { pressing, holdProps, consumeClick } = usePinHold(editing, () => onTogglePin(topic));
+  return <Button type="button"
+    aria-pressed={editing ? true : undefined}
+    aria-label={editing
+      ? `${tr("discover.unpinThisCollection")}: ${topic.title}`
+      : isMobile ? tr("discover.longPressToUnpin", topic.title) : topic.title}
+    data-topic-slug={topic.slug} data-pinned="true" data-pin-surface="board" data-pressing={pressing ? "true" : undefined}
+    {...holdProps}
+    onClick={event => { if (!consumeClick(event)) onOpen(topic); }}
+    onContextMenu={event => {
+      event.preventDefault();
+      if (!isMobile) onTogglePin(topic);
+    }}
+    className="ios-filter-pill tag-pin-pill max-w-full min-w-0 gap-1.5 text-left">
+    {editing && <IPinF size={12} aria-hidden="true" className="shrink-0 text-primary" />}
+    <span className="min-w-0 whitespace-normal break-words text-on/95">{topic.title}</span>
+  </Button>;
+});
+
+/** Collection card: tap opens, long-press pins (manage mode: tap toggles), desktop gets a hover pin button. */
+const TopicPinCard = memo(function TopicPinCard({ topic, pinned, editing = false, eager = false, onOpen, onTogglePin }: {
+  topic: TopicCard; pinned: boolean; editing?: boolean; eager?: boolean;
+  /** Passed by TopicsPage to invalidate memoization on locale switches. */
+  locale: string;
+  onOpen: (topic: TopicCard) => void; onTogglePin: (topic: TopicCard) => void;
+}) {
+  const { pressing, holdProps, consumeClick } = usePinHold(editing, () => onTogglePin(topic));
+  const pinActionLabel = pinned ? tr("discover.unpinThisCollection") : tr("discover.pinThisCollection");
+  const card = <Button type="button"
+    aria-pressed={editing ? pinned : undefined}
+    aria-label={editing
+      ? `${pinActionLabel}: ${topic.title}`
+      : isMobile ? (pinned ? tr("discover.longPressToUnpin", topic.title) : tr("discover.longPressToPin", topic.title)) : topic.title}
+    data-topic-slug={topic.slug} data-pinned={pinned ? "true" : undefined} data-pressing={pressing ? "true" : undefined}
+    {...holdProps}
+    onClick={event => { if (!consumeClick(event)) onOpen(topic); }}
+    onContextMenu={event => {
+      event.preventDefault();
+      if (!isMobile) onTogglePin(topic);
+    }}
+    title={topic.title} className="ios-topic-card w-full min-w-0 text-left pressable a-rise">
+    <div className="relative w-full" style={{ paddingTop: "56.25%" }}>
+      <Img src={topic.cover} fallbacks={topic.cover_fallbacks} eager={eager} />
+      <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
+      <span className="absolute bottom-2 left-2.5 inline-flex items-center h-6 px-2.5 rounded-full bg-black/72 border border-white/15 text-[11.5px] font-semibold text-white/95 tabular-nums">{tr("discover.titles", topic.video_count ?? 0)}</span>
+      {pinned && <span aria-hidden="true" className="absolute top-2 right-2 inline-flex items-center justify-center w-6 h-6 rounded-full bg-black/62 border border-white/15 text-primary"><IPinF size={12} /></span>}
+    </div>
+    <div className="px-3 py-2.5">
+      <div className="text-[14px] font-semibold text-on clamp-1 leading-snug">{topic.title}</div>
+    </div>
+  </Button>;
+  if (isMobile || editing) return card;
+  return (
+    <span className="group/card relative block min-w-0">
+      {card}
+      <button
+        type="button"
+        aria-label={`${pinActionLabel}: ${topic.title}`}
+        title={pinActionLabel}
+        aria-pressed={pinned}
+        onClick={(event) => {
+          event.stopPropagation();
+          onTogglePin(topic);
+        }}
+        className={`ios-history-chip-remove z-[1] cursor-pointer opacity-0 pointer-events-none transition-opacity duration-150 group-hover/card:opacity-100 group-hover/card:pointer-events-auto group-focus-within/card:opacity-100 group-focus-within/card:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto focus-visible:outline-2 focus-visible:outline-[var(--p-primary)] focus-visible:outline-offset-2 ${pinned ? "bg-primary text-on-primary border-transparent hover:opacity-90" : ""}`}
+      >
+        {pinned ? <IPinF size={11} /> : <IPin size={11} />}
+      </button>
+    </span>
+  );
+});
+
 /* ================= 专题列表页 ================= */
 export function TopicsPage({ onBack, wide }: { onBack: () => void; wide: boolean }) {
+  const locale = useLocale();
   const { push } = useNavigationActions();
-  const { capabilities } = useSourceState();
+  const toast = useToast();
+  const { capabilities, activeSource } = useSourceState();
+  const { preferences, isTopicPinned, togglePinnedTopic } = useContentPreferences();
+  const sourceId = activeSource?.id ?? "";
+  const pinnedTopics = useMemo(
+    () => pinnedTopicsForSource(preferences, sourceId),
+    [preferences, sourceId],
+  );
+  const pinnedCountRef = useRef(pinnedTopics.length);
+  pinnedCountRef.current = pinnedTopics.length;
   const [searching, setSearching] = useState(false);
+  const [pinEditing, setPinEditing] = useState(false);
+  const [filterQuery, setFilterQuery] = useState("");
+  const filterInputRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const { data, loading, err, load } = useDiscoveryData("topics", api.topics);
-  const items = data?.items ?? [];
+  const items = useMemo(() => data?.items ?? [], [data]);
+  useEffect(() => { setFilterQuery(""); setPinEditing(false); }, [sourceId]);
+  const deferredFilterQuery = useDeferredValue(filterQuery);
+  const normalizedFilter = deferredFilterQuery.trim().toLowerCase();
+  const filterTokens = useMemo(
+    () => (normalizedFilter ? normalizedFilter.split(/\s+/).filter(Boolean) : []),
+    [normalizedFilter],
+  );
+  const filterActive = filterTokens.length > 0;
+  const filteredItems = useMemo(() => {
+    if (!filterActive) return items;
+    return items.filter(topic => {
+      const haystack = `${topic.title.toLowerCase()} ${topic.slug.toLowerCase()}`;
+      return filterTokens.every(token => haystack.includes(token));
+    });
+  }, [filterActive, filterTokens, items]);
+  const openTopic = useCallback((topic: { slug: string; title: string }) => {
+    push({ kind: "topic", slug: topic.slug, name: topic.title });
+  }, [push]);
+  const togglePin = useCallback((topic: { slug: string; title: string; cover?: string; video_count?: number }) => {
+    if (!sourceId) return;
+    const currentlyPinned = isTopicPinned(sourceId, topic.slug);
+    if (!currentlyPinned && pinnedCountRef.current >= MAX_PINNED_TOPICS) {
+      toast(tr("discover.upToPinnedCollections", MAX_PINNED_TOPICS), "info", ACTION_TOAST_SLOT);
+      return;
+    }
+    togglePinnedTopic({ slug: topic.slug, title: topic.title, cover: topic.cover, video_count: topic.video_count, sourceId });
+    toast(currentlyPinned ? tr("discover.unpinned", topic.title) : tr("discover.pinnedCollection", topic.title), currentlyPinned ? "info" : "ok", ACTION_TOAST_SLOT);
+  }, [isTopicPinned, sourceId, toast, togglePinnedTopic]);
   useInplaceSearchShortcut(capabilities.search && !searching, () => setSearching(true), scrollRef);
 
   return (
@@ -196,6 +402,53 @@ export function TopicsPage({ onBack, wide }: { onBack: () => void; wide: boolean
 
       <div ref={scrollRef} className="flex-1 scroll-y pt-3.5 pb-8" aria-busy={loading}>
         {items.length > 0 && <RefreshStatus loading={loading} error={err} onRetry={() => void load()} />}
+        {items.length > 0 && (
+          <div className="mb-3.5">
+            <LocalSearchInput
+              ref={filterInputRef}
+              value={filterQuery}
+              onChange={setFilterQuery}
+              placeholder={tr("discover.filterCollectionsPending")}
+              ariaLabel={tr("discover.filterCollections")}
+              clearLabel={tr("common.clearFilter")}
+              data-topics-filter=""
+            />
+            {filterActive && filteredItems.length > 0 && (
+              <p role="status" className="mt-1.5 text-[12px] text-mut tabular-nums">
+                {tr("discover.matchedCollections", filteredItems.length, items.length)}
+              </p>
+            )}
+          </div>
+        )}
+        {items.length > 0 && filterActive && pinEditing && (
+          <div className="mb-3 flex items-center justify-between gap-2 px-1">
+            <span className="text-[12.5px] font-semibold text-primary">{tr("discover.pinnedCollections")}</span>
+            <Button type="button" onClick={() => setPinEditing(false)}
+              className="min-h-11 px-3 rounded-full text-[12.5px] font-semibold text-primary pressable">
+              {tr("common.done")}
+            </Button>
+          </div>
+        )}
+        {items.length > 0 && !filterActive && <Surface data-pin-board className="mb-3.5 rounded-[22px] bg-s1 p-4 a-rise" aria-label={tr("discover.pinnedCollections")}>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="flex items-center gap-1.5 text-[14.5px] font-bold text-on"><IPin size={15} className="text-primary" />{tr("discover.pinnedCollections")}</h2>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-[12px] text-dim tabular-nums" aria-live="polite">{tr("discover.count", pinnedTopics.length)}</span>
+              <Button type="button" aria-pressed={pinEditing} onClick={() => setPinEditing(v => !v)}
+                className="min-h-11 px-2.5 -mr-1.5 inline-flex items-center rounded-full text-[12.5px] font-semibold text-primary pressable">
+                {pinEditing ? tr("common.done") : tr("account.manage")}
+              </Button>
+            </div>
+          </div>
+          <p className="mt-1 text-[12px] leading-relaxed text-mut">
+            {!isMobile
+              ? tr("discover.desktopPinCollectionHint")
+              : pinnedTopics.length ? tr("discover.longPressACollectionToPin") : tr("discover.longPressACollectionBelowTo")}
+          </p>
+          {pinnedTopics.length > 0 && <div className="mt-3 flex flex-wrap gap-2">
+            {pinnedTopics.map(topic => <TopicPinChip key={topic.slug} topic={topic} editing={pinEditing} locale={locale} onOpen={openTopic} onTogglePin={togglePin} />)}
+          </div>}
+        </Surface>}
         {loading && !items.length ? (
           <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
         ) : err && !items.length ? (
@@ -203,21 +456,21 @@ export function TopicsPage({ onBack, wide }: { onBack: () => void; wide: boolean
             <ErrorRecoveryActions variant="surface" error={err} onRetry={() => void load()} className="mt-3" />
           </Empty>
         ) : items.length ? (
-          <div className={`grid gap-3.5 ${wide ? "grid-cols-[repeat(auto-fill,minmax(260px,1fr))]" : "grid-cols-2"}`}>
-            {items.map((t, index) => (
-              <Button key={t.id} onClick={() => push({ kind: "topic", slug: t.slug, name: t.title })}
-                title={t.title} className="ios-topic-card min-w-0 text-left pressable a-rise">
-                <div className="relative w-full" style={{ paddingTop: "56.25%" }}>
-                  <Img src={t.cover} fallbacks={t.cover_fallbacks} eager={index < 4} />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent" />
-                  <span className="absolute bottom-2 left-2.5 inline-flex items-center h-6 px-2.5 rounded-full bg-black/72 border border-white/15 text-[11.5px] font-semibold text-white/95 tabular-nums">{tr("discover.titles", t.video_count ?? 0)}</span>
-                </div>
-                <div className="px-3 py-2.5">
-                  <div className="text-[14px] font-semibold text-on clamp-1 leading-snug">{t.title}</div>
-                </div>
-              </Button>
-            ))}
-          </div>
+          filterActive && filteredItems.length === 0 ? (
+            <Empty
+              icon={<TopicIcon size={26} />}
+              title={tr("discover.noMatchingCollectionsFound")}
+              action={tr("common.clearFilter")}
+              onAction={() => { setFilterQuery(""); filterInputRef.current?.focus(); }}
+            />
+          ) : (
+            <div className={`grid gap-3.5 ${wide ? "grid-cols-[repeat(auto-fill,minmax(260px,1fr))]" : "grid-cols-2"}`}>
+              {filteredItems.map((t, index) => (
+                <TopicPinCard key={t.id} topic={t} pinned={isTopicPinned(sourceId, t.slug)} editing={pinEditing}
+                  eager={index < 4} locale={locale} onOpen={openTopic} onTogglePin={togglePin} />
+              ))}
+            </div>
+          )
         ) : (
           <Empty icon={<TopicIcon size={26} />} title={tr("discover.noCollectionsYet")} action={tr("common.refresh")} onAction={() => void load()} />
         )}
@@ -233,6 +486,7 @@ export function TopicsPage({ onBack, wide }: { onBack: () => void; wide: boolean
 export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: string; onBack: () => void; wide: boolean }) {
   const locale = useLocale();
   const { push } = useNavigationActions();
+  const toast = useToast();
   const { lineEpoch, capabilities, activeSource } = useSourceState();
   // Server list sorts (catalog.sorts): when the source declares them, the
   // topic page offers them in the header menu (TagPage pattern).
@@ -248,7 +502,13 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
   const rawOrderSort = orderSelection?.scope === sortScope ? orderSelection.key : defaultOrderSort;
   const effectiveOrderSort = listSorts.some((option) => option.key === rawOrderSort) ? rawOrderSort : defaultOrderSort;
   const serverSort = hasListSorts && effectiveOrderSort ? effectiveOrderSort : undefined;
-  const { preferences, blockReason } = useContentPreferences();
+  const { preferences, blockReason, isTopicPinned, togglePinnedTopic } = useContentPreferences();
+  const sourceId = activeSource?.id ?? "";
+  const topicPinned = Boolean(sourceId) && isTopicPinned(sourceId, slug);
+  const sourcePinnedTopicCount = useMemo(
+    () => pinnedTopicsForSource(preferences, sourceId).length,
+    [preferences, sourceId],
+  );
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
   const blockReasonRef = useRef(blockReason);
   blockReasonRef.current = blockReason;
@@ -336,6 +596,23 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
     // The load effect re-runs when the sort changes and reloads from page 1.
   };
 
+  const togglePin = useCallback(() => {
+    if (!sourceId) return;
+    if (!topicPinned && sourcePinnedTopicCount >= MAX_PINNED_TOPICS) {
+      toast(tr("discover.upToPinnedCollections", MAX_PINNED_TOPICS), "info", ACTION_TOAST_SLOT);
+      return;
+    }
+    const current = stateRef.current.topic;
+    togglePinnedTopic({
+      slug,
+      title: current?.title || name,
+      cover: current?.cover,
+      video_count: current?.video_count,
+      sourceId,
+    });
+    toast(topicPinned ? tr("discover.unpinned", name) : tr("discover.pinnedCollection", name), topicPinned ? "info" : "ok", ACTION_TOAST_SLOT);
+  }, [name, slug, sourceId, sourcePinnedTopicCount, toast, togglePinnedTopic, topicPinned]);
+
   useEffect(() => {
     busy.current = false;
     setIntroExpanded(false);
@@ -374,6 +651,10 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
               serverOptions={listSorts} serverValue={effectiveOrderSort} onServerChange={changeOrderSort} />
           )}
           {capabilities.search && <Button onClick={() => setSearching(true)} aria-label={tr("common.search")} className="ios-nav-btn"><ISearch size={18} /></Button>}
+          <Button onClick={togglePin} aria-pressed={topicPinned} aria-label={topicPinned ? tr("discover.unpinThisCollection") : tr("discover.pinThisCollection")}
+            title={topicPinned ? tr("discover.unpinThisCollection") : tr("discover.pinThisCollection")} className="tag-page-pin">
+            <IPinF size={18} className="tag-page-pin-icon" />
+          </Button>
         </div>
       </div>
 
@@ -431,8 +712,6 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
 }
 
 /* ================= 标签聚合页 ================= */
-const TAG_PIN_HOLD_MS = 600;
-const TAG_PIN_MOVE_PX = 10;
 
 /** A tag chip that opens on tap and toggles its pinned state on a deliberate hold (or single tap in manage mode). */
 const TagPinChip = memo(function TagPinChip({ name, hotScore, pinned, board = false, editing = false, onOpen, onTogglePin }: {
@@ -441,83 +720,15 @@ const TagPinChip = memo(function TagPinChip({ name, hotScore, pinned, board = fa
   locale: string;
   onOpen: (name: string) => void; onTogglePin: (name: string) => void;
 }) {
-  const [pressing, setPressing] = useState(false);
-  const timer = useRef<number | null>(null);
-  const origin = useRef<{ x: number; y: number } | null>(null);
-  const longPressed = useRef(false);
-  const suppressClick = useRef(false);
+  const { pressing, holdProps, consumeClick } = usePinHold(editing, () => onTogglePin(name));
 
-  const clearTimer = useCallback(() => {
-    if (timer.current !== null) {
-      window.clearTimeout(timer.current);
-      timer.current = null;
-    }
-  }, []);
-  const cancelHold = useCallback(() => {
-    clearTimer();
-    origin.current = null;
-    setPressing(false);
-  }, [clearTimer]);
-
-  useEffect(() => () => clearTimer(), [clearTimer]);
-
-  const pointerDown = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    if (editing) return;
-    if (event.pointerType === "mouse" && event.button !== 0) return;
-    clearTimer();
-    longPressed.current = false;
-    suppressClick.current = false;
-    origin.current = { x: event.clientX, y: event.clientY };
-    setPressing(true);
-    timer.current = window.setTimeout(() => {
-      timer.current = null;
-      longPressed.current = true;
-      suppressClick.current = true;
-      origin.current = null;
-      setPressing(false);
-      triggerHaptic("medium");
-      onTogglePin(name);
-    }, TAG_PIN_HOLD_MS);
-  };
-  const pointerMove = (event: ReactPointerEvent<HTMLButtonElement>) => {
-    if (longPressed.current || !origin.current) return;
-    if (Math.hypot(event.clientX - origin.current.x, event.clientY - origin.current.y) > TAG_PIN_MOVE_PX) cancelHold();
-  };
-  const pointerUp = () => {
-    clearTimer();
-    origin.current = null;
-    setPressing(false);
-  };
-  const pointerCancel = () => {
-    cancelHold();
-    longPressed.current = false;
-    suppressClick.current = false;
-  };
-  const click = (event: ReactMouseEvent<HTMLButtonElement>) => {
-    if (editing) {
-      triggerHaptic("tap");
-      onTogglePin(name);
-      return;
-    }
-    if (suppressClick.current) {
-      suppressClick.current = false;
-      event.preventDefault();
-      event.stopPropagation();
-      return;
-    }
-    onOpen(name);
-  };
-
-  const useMobileHold = isMobile && !editing;
   const chipButton = <Button type="button"
     aria-pressed={editing ? pinned : undefined}
     aria-label={editing
       ? `${pinned ? tr("discover.unpinThisTag") : tr("discover.pinThisTag")}: ${name}`
       : isMobile ? (pinned ? tr("discover.longPressToUnpin", name) : tr("discover.longPressToPin", name)) : name}
     data-tag-name={name} data-pinned={pinned ? "true" : undefined} data-pin-surface={board ? "board" : "group"} data-pressing={pressing ? "true" : undefined}
-    onPointerDown={useMobileHold ? pointerDown : undefined} onPointerMove={useMobileHold ? pointerMove : undefined}
-    onPointerUp={useMobileHold ? pointerUp : undefined} onPointerCancel={useMobileHold ? pointerCancel : undefined}
-    onPointerLeave={useMobileHold ? cancelHold : undefined} onClick={click} onContextMenu={event => {
+    {...holdProps} onClick={event => { if (!consumeClick(event)) onOpen(name); }} onContextMenu={event => {
       event.preventDefault();
       if (!isMobile) onTogglePin(name);
     }}

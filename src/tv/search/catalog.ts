@@ -414,7 +414,7 @@ export async function queryCatalog(origin: string, query: string, offset: number
     const res = await api.search(trimmed, pageNum, pageSize, "video");
     const items = res.items
       .map(videoMetadata)
-      .filter((item) => !blockReason(item.tags, { ...preferences, pinnedTags: [] }));
+      .filter((item) => !blockReason(item.tags, { ...preferences, pinnedTags: [], pinnedTopics: [] }));
     const paging = res.pagination;
     const curPage = paging?.page ?? pageNum;
     const totalPages = paging?.pages ?? curPage;
