@@ -306,7 +306,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
       history,
       contentPreferences: {
         blockedTags: cp.blockedTags,
-        pinnedTags: cp.pinnedTags,
+        pinnedTags: cp.pinnedTags.map(tag => tag.name),
         paused: cp.paused,
         hideUntagged: cp.hideUntagged,
       },
@@ -516,7 +516,7 @@ export function TvProvider({ children }: { children: ReactNode }) {
       libraries,
       contentPrefs: {
         blockedTags: prefsRef.current.blockedTags,
-        pinnedTags: prefsRef.current.pinnedTags,
+        pinnedTags: prefsRef.current.pinnedTags.map(tag => tag.name),
       },
       ...(Object.keys(sourceOrg).length > 0 ? { sourceOrg } : {}),
       playbackPrefs: {

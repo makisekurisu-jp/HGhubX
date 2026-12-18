@@ -4,7 +4,6 @@ import {
   exportSourceOrganizationMap,
   MAX_BLOCKED_TAGS,
   MAX_LAN_HISTORY_ITEMS,
-  MAX_PINNED_TAGS,
   mergeContentTagLists,
   mergeHistoryEntry,
   mergeSourceLibraryBucket,
@@ -163,35 +162,29 @@ export function runLanSyncMergeTests(): { passed: number; scenarios: string[] } 
     assert.equal(capped.bucket.history[MAX_LAN_HISTORY_ITEMS - 1]?.id, 26);
   });
 
-  run("content prefs tag union never clobbers paused or hideUntagged", () => {
+  run("content prefs blocked tag union never clobbers paused or hideUntagged", () => {
     const localPrefs = {
       blockedTags: ["Sci-Fi", "Horror"],
-      pinnedTags: ["Action"],
       paused: true,
       hideUntagged: true,
     };
     const merged = mergeContentTagLists(localPrefs, {
       blockedTags: ["  sci-fi ", "Comedy", "a".repeat(65), ""],
-      pinnedTags: ["ACTION", "Drama"],
       paused: false,
       hideUntagged: false,
     });
     assert.deepEqual(merged.blockedTags, ["Sci-Fi", "Horror", "Comedy"]);
-    assert.deepEqual(merged.pinnedTags, ["Action", "Drama"]);
     assert.equal(merged.paused, true, "local paused boolean must not be overwritten");
     assert.equal(merged.hideUntagged, true, "local hideUntagged boolean must not be overwritten");
 
-    // Verify 200 / 24 tag caps preserving local order first
+    // Verify 200 tag cap preserving local order first
     const manyBlocked = Array.from({ length: MAX_BLOCKED_TAGS + 15 }, (_, i) => `b${i}`);
-    const manyPinned = Array.from({ length: MAX_PINNED_TAGS + 10 }, (_, i) => `p${i}`);
     const capped = mergeContentTagLists(
-      { blockedTags: ["local-first"], pinnedTags: ["pin-first"] },
-      { blockedTags: manyBlocked, pinnedTags: manyPinned },
+      { blockedTags: ["local-first"] },
+      { blockedTags: manyBlocked },
     );
     assert.equal(capped.blockedTags.length, MAX_BLOCKED_TAGS);
     assert.equal(capped.blockedTags[0], "local-first");
-    assert.equal(capped.pinnedTags.length, MAX_PINNED_TAGS);
-    assert.equal(capped.pinnedTags[0], "pin-first");
   });
 
   run("source organization non-destructive merge and storage schema compatibility", () => {

@@ -556,9 +556,19 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
   const toast = useToast();
   const { lineEpoch, activeSource, sourceStateStatus, capabilities } = useSourceState();
   const { preferences, isTagPinned, togglePinnedTag } = useContentPreferences();
-  const pinnedTags = preferences.pinnedTags;
-  const pinnedCountRef = useRef(pinnedTags.length);
-  pinnedCountRef.current = pinnedTags.length;
+  const sourceId = activeSource?.id ?? "";
+  // This source's pins plus legacy unscoped pins (still manageable here,
+  // but they no longer drive any source's home feed).
+  const pinnedTags = useMemo(
+    () => [...new Set(preferences.pinnedTags.filter(tag => tag.sourceId === sourceId || tag.sourceId === "").map(tag => tag.name))],
+    [preferences.pinnedTags, sourceId],
+  );
+  const scopedPinnedCount = useMemo(
+    () => preferences.pinnedTags.filter(tag => tag.sourceId === sourceId).length,
+    [preferences.pinnedTags, sourceId],
+  );
+  const pinnedCountRef = useRef(scopedPinnedCount);
+  pinnedCountRef.current = scopedPinnedCount;
   const [searching, setSearching] = useState(false);
   const [pinEditing, setPinEditing] = useState(false);
   const [filterQuery, setFilterQuery] = useState("");
@@ -655,14 +665,14 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
     push({ kind: "tag", tag: tagName, name: tagName });
   }, [push]);
   const togglePin = useCallback((name: string) => {
-    const currentlyPinned = isTagPinned(name);
+    const currentlyPinned = isTagPinned(name, sourceId);
     if (!currentlyPinned && pinnedCountRef.current >= MAX_PINNED_TAGS) {
       toast(tr("discover.upToPinnedTags", MAX_PINNED_TAGS), "info", ACTION_TOAST_SLOT);
       return;
     }
-    togglePinnedTag(name);
+    togglePinnedTag(name, sourceId);
     toast(currentlyPinned ? tr("discover.unpinned", name) : tr("discover.pinned", name), currentlyPinned ? "info" : "ok", ACTION_TOAST_SLOT);
-  }, [isTagPinned, toast, togglePinnedTag]);
+  }, [isTagPinned, sourceId, toast, togglePinnedTag]);
   useInplaceSearchShortcut(capabilities.search && !searching, () => setSearching(true), scrollRef);
 
   return (
@@ -754,7 +764,7 @@ export function TagsPage({ onBack, wide }: { onBack: () => void; wide: boolean }
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {g.tags.map((t) => (
-                    <TagPinChip key={`${g.name}:${t.id}`} name={t.name} hotScore={t.hot_score} pinned={isTagPinned(t.name)} editing={pinEditing}
+                    <TagPinChip key={`${g.name}:${t.id}`} name={t.name} hotScore={t.hot_score} pinned={isTagPinned(t.name, sourceId)} editing={pinEditing}
                       locale={locale} onOpen={openTag} onTogglePin={togglePin} />
                   ))}
                 </div>
@@ -785,7 +795,8 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
   const filteringRef = useRef(filtering);
   filteringRef.current = filtering;
   const tagBlocked = isTagBlocked(name);
-  const tagPinned = isTagPinned(name);
+  const sourceId = activeSource?.id ?? "";
+  const tagPinned = isTagPinned(name, sourceId);
   const cannotAdd = !name.trim() || name.trim().length > MAX_TAG_LENGTH || preferences.blockedTags.length >= MAX_BLOCKED_TAGS;
   const [videos, setVideos] = useState<VideoCard[]>([]);
   const [metricSort, setMetricSort] = useState<VideoSortMetric>("default");
@@ -987,13 +998,13 @@ export function TagPage({ tag, name, onBack, wide }: { tag: string; name: string
     }
   }, [tag, name]);
   const togglePin = useCallback(() => {
-    if (!tagPinned && preferences.pinnedTags.length >= MAX_PINNED_TAGS) {
+    if (!tagPinned && preferences.pinnedTags.filter(tag => tag.sourceId === sourceId).length >= MAX_PINNED_TAGS) {
       toast(tr("discover.upToPinnedTags", MAX_PINNED_TAGS), "info", ACTION_TOAST_SLOT);
       return;
     }
-    togglePinnedTag(name);
+    togglePinnedTag(name, sourceId);
     toast(tagPinned ? tr("discover.unpinned", name) : tr("discover.pinned", name), tagPinned ? "info" : "ok", ACTION_TOAST_SLOT);
-  }, [name, preferences.pinnedTags.length, tagPinned, toast, togglePinnedTag]);
+  }, [name, preferences.pinnedTags, sourceId, tagPinned, toast, togglePinnedTag]);
   const changeMetricSort = (value: VideoSortMetric, direction: VideoSortDirection = "desc") => {
     if (value === metricSort && direction === metricDirection) return;
     if (scrollContainer.current) scrollContainer.current.scrollTop = 0;

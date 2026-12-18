@@ -2,7 +2,14 @@ import { useSyncExternalStore } from "react";
 import { tr } from "../i18n";
 import { mergeContentTagLists } from "../lan/merge";
 
-export type ContentPreferences = { blockedTags: string[]; pinnedTags: string[]; paused: boolean; hideUntagged: boolean };
+/**
+ * A pinned tag, scoped to the source it was pinned in: tag names collide
+ * across sources, so a pin must never drive another source's home feed.
+ * `sourceId: ""` marks a legacy pin saved before scoping existed; it stays
+ * visible/manageable on the tags page but no longer takes over any home feed.
+ */
+export type PinnedTag = { name: string; sourceId: string };
+export type ContentPreferences = { blockedTags: string[]; pinnedTags: PinnedTag[]; paused: boolean; hideUntagged: boolean };
 export const CONTENT_PREFERENCES_KEY = "hghubx_content_preferences_v1";
 export const MAX_BLOCKED_TAGS = 200;
 export const MAX_PINNED_TAGS = 24;
@@ -22,11 +29,34 @@ function tagList(value: unknown, max = MAX_BLOCKED_TAGS): string[] {
   }
   return result;
 }
+const pinnedTagKey = (sourceId: string, name: string): string => `${sourceId}\0${normalizeTag(name)}`;
+/** Accepts the current `{name, sourceId}` shape and legacy bare names (unscoped). Caps each source at MAX_PINNED_TAGS. */
+export function pinnedTagList(value: unknown): PinnedTag[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>(), counts = new Map<string, number>(), result: PinnedTag[] = [];
+  for (const candidate of value) {
+    const raw = candidate && typeof candidate === "object" ? candidate as Partial<PinnedTag> : null;
+    const name = displayTag(raw ? raw.name : candidate);
+    const sourceId = raw && typeof raw.sourceId === "string" ? raw.sourceId.trim().slice(0, 200) : "";
+    if (!name || name.length > MAX_TAG_LENGTH) continue;
+    const key = pinnedTagKey(sourceId, name);
+    if (seen.has(key) || (counts.get(sourceId) ?? 0) >= MAX_PINNED_TAGS) continue;
+    seen.add(key);
+    counts.set(sourceId, (counts.get(sourceId) ?? 0) + 1);
+    result.push({ name, sourceId });
+  }
+  return result;
+}
+/** Pin names that apply to one source's home feed / tags page. Legacy unscoped pins never apply. */
+export function pinnedTagNamesForSource(preferences: ContentPreferences, sourceId: string): string[] {
+  if (!sourceId) return [];
+  return preferences.pinnedTags.filter(tag => tag.sourceId === sourceId).map(tag => tag.name);
+}
 function normalizePreferences(value: unknown): ContentPreferences {
   const data = value && typeof value === "object" ? value as Partial<ContentPreferences> : {};
   return {
     blockedTags: tagList(data.blockedTags),
-    pinnedTags: tagList(data.pinnedTags, MAX_PINNED_TAGS),
+    pinnedTags: pinnedTagList(data.pinnedTags),
     paused: data.paused === true,
     hideUntagged: data.hideUntagged === true,
   };
@@ -57,10 +87,7 @@ function pinnedSet(preferences: ContentPreferences): ReadonlySet<string> {
   let set = pinnedSets.get(preferences);
   if (!set) {
     const next = new Set<string>();
-    for (const tag of preferences.pinnedTags) {
-      const key = normalizeTag(tag);
-      if (key) next.add(key);
-    }
+    for (const tag of preferences.pinnedTags) next.add(pinnedTagKey(tag.sourceId, tag.name));
     pinnedSets.set(preferences, next);
     set = next;
   }
@@ -118,22 +145,31 @@ function subscribe(listener: () => void) {
 const actions = {
   blockTags(tags: string[]) { update({ ...snapshot.preferences, blockedTags: [...snapshot.preferences.blockedTags, ...(Array.isArray(tags) ? tags : [])] }); },
   unblockTag(tag: string) { update({ ...snapshot.preferences, blockedTags: snapshot.preferences.blockedTags.filter(name => normalizeTag(name) !== normalizeTag(tag)) }); },
-  togglePinnedTag(tag: string) {
+  togglePinnedTag(tag: string, sourceId = "") {
     const name = displayTag(tag), key = normalizeTag(name);
     if (!name || !key || name.length > MAX_TAG_LENGTH) return;
-    const exists = pinnedSet(snapshot.preferences).has(key);
+    const scope = sourceId.trim();
+    // A legacy unscoped pin of the same name counts as pinned here, so
+    // toggling removes it instead of stacking a scoped copy beside it.
+    const exists = pinnedSet(snapshot.preferences).has(pinnedTagKey(scope, name))
+      || (scope !== "" && pinnedSet(snapshot.preferences).has(pinnedTagKey("", name)));
     update({
       ...snapshot.preferences,
       pinnedTags: exists
-        ? snapshot.preferences.pinnedTags.filter(item => normalizeTag(item) !== key)
-        : [name, ...snapshot.preferences.pinnedTags].slice(0, MAX_PINNED_TAGS),
+        ? snapshot.preferences.pinnedTags.filter(item =>
+            normalizeTag(item.name) !== key || (item.sourceId !== scope && item.sourceId !== ""))
+        : [{ name, sourceId: scope }, ...snapshot.preferences.pinnedTags],
     });
   },
   setPaused(paused: boolean) { if (typeof paused === "boolean") update({ ...snapshot.preferences, paused }); },
   setHideUntagged(hideUntagged: boolean) { if (typeof hideUntagged === "boolean") update({ ...snapshot.preferences, hideUntagged }); },
   clearBlockedTags() { update({ ...snapshot.preferences, blockedTags: [] }); },
   isTagBlocked(tag: string) { return tagIndex(snapshot.preferences).has(normalizeTag(tag)); },
-  isTagPinned(tag: string) { return pinnedSet(snapshot.preferences).has(normalizeTag(tag)); },
+  isTagPinned(tag: string, sourceId = "") {
+    const set = pinnedSet(snapshot.preferences);
+    return set.has(pinnedTagKey(sourceId.trim(), tag))
+      || (sourceId.trim() !== "" && set.has(pinnedTagKey("", tag)));
+  },
   blockReason(tags: readonly string[] | undefined) { return blockReason(tags, snapshot.preferences); },
 };
 
@@ -142,7 +178,7 @@ let combinedSnapshot: ContentPreferencesHookValue = { ...snapshot, ...actions };
 const getCombinedSnapshot = () => combinedSnapshot;
 
 export function mergeContentPreferences(
-  incoming: Partial<ContentPreferences> | null | undefined,
+  incoming: (Partial<Omit<ContentPreferences, "pinnedTags">> & { pinnedTags?: readonly (string | PinnedTag)[] }) | null | undefined,
   options?: { overwriteBooleans?: boolean },
 ): void {
   if (!incoming || typeof incoming !== "object") return;
@@ -150,6 +186,9 @@ export function mergeContentPreferences(
   const merged = mergeContentTagLists(cur, incoming);
   update({
     ...merged,
+    // Local pins keep their source scope; incoming bare names (LAN wire
+    // format stays string[] for peer compatibility) land as legacy unscoped.
+    pinnedTags: pinnedTagList([...cur.pinnedTags, ...(Array.isArray(incoming.pinnedTags) ? incoming.pinnedTags : [])]),
     paused: options?.overwriteBooleans === true && typeof incoming.paused === "boolean" ? incoming.paused : cur.paused,
     hideUntagged:
       options?.overwriteBooleans === true && typeof incoming.hideUntagged === "boolean"

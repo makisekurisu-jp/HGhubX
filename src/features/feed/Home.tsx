@@ -11,7 +11,7 @@ import { ActiveSourcePill } from "../../shared/ui/ActiveSourcePill";
 import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
 import ErrorBoundary from "../../shared/ui/ErrorBoundary";
 import { Button } from "../../shared/ui/ios/controls";
-import { useContentPreferences } from "../../shared/model/contentPreferences";
+import { pinnedTagNamesForSource, useContentPreferences } from "../../shared/model/contentPreferences";
 import { PreferenceStorageNotice } from "../../shared/ui/PreferenceStorageNotice";
 import { tr } from "../../shared/i18n";
 import {
@@ -160,7 +160,9 @@ export default function Home({ active, bottomInset }: { active: boolean; bottomI
   const sourceId = activeSource?.id ?? "";
   const sourceRev = activeSource ? `${activeSource.version}@${activeSource.installedAt}` : "";
   const { preferences, revision, blockReason, storageError } = useContentPreferences();
-  const pinnedTags = preferences.pinnedTags;
+  // Pins are scoped to the source they were made in; another source's pins
+  // (or legacy unscoped pins) must never take over this home feed.
+  const pinnedTags = useMemo(() => pinnedTagNamesForSource(preferences, sourceId), [preferences, sourceId]);
   const pinnedKey = useMemo(() => [...pinnedTags].sort().join("\0"), [pinnedTags]);
   const feedScope = `${accountScope}:${lineEpoch}:${pinnedKey}`;
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);

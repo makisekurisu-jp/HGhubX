@@ -186,7 +186,7 @@ export default function TvLanInterconnect({
       history,
       contentPreferences: {
         blockedTags: prefsRef.current.blockedTags,
-        pinnedTags: prefsRef.current.pinnedTags,
+        pinnedTags: prefsRef.current.pinnedTags.map(tag => tag.name),
         paused: prefsRef.current.paused,
         hideUntagged: prefsRef.current.hideUntagged,
       },

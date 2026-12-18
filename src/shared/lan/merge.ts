@@ -278,16 +278,16 @@ function unionTagList(
 }
 
 /**
- * Case-insensitive tag union preserving local order first (`blockedTags <= 200`, `pinnedTags <= 24`).
+ * Case-insensitive blocked-tag union preserving local order first (`blockedTags <= 200`).
+ * Pinned tags are source-scoped objects now and merge in `mergeContentPreferences`;
  * NEVER overwrites local `paused` or `hideUntagged` booleans.
  */
 export function mergeContentTagLists<
-  T extends { blockedTags: readonly string[]; pinnedTags: readonly string[] },
+  T extends { blockedTags: readonly string[] },
 >(
   local: T,
   incoming?: {
     blockedTags?: readonly string[];
-    pinnedTags?: readonly string[];
     paused?: boolean;
     hideUntagged?: boolean;
   } | null,
@@ -295,7 +295,6 @@ export function mergeContentTagLists<
   return {
     ...local,
     blockedTags: unionTagList(local.blockedTags, incoming?.blockedTags, MAX_BLOCKED_TAGS),
-    pinnedTags: unionTagList(local.pinnedTags, incoming?.pinnedTags, MAX_PINNED_TAGS),
   };
 }
 

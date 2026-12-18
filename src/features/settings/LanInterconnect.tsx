@@ -140,7 +140,7 @@ export default function LanInterconnect({
       libraries: exportSourceLibraries(ids),
       contentPrefs: {
         blockedTags: contentPrefs.blockedTags,
-        pinnedTags: contentPrefs.pinnedTags,
+        pinnedTags: contentPrefs.pinnedTags.map(tag => tag.name),
       },
       sourceOrg: exportSourceOrganizationMap(ids),
       playbackPrefs: {
@@ -184,7 +184,7 @@ export default function LanInterconnect({
       history: history.map((h) => ({ id: h.id, ep: h.ep, t: h.t, dur: h.dur, at: h.at })),
       contentPreferences: {
         blockedTags: contentPrefs.blockedTags,
-        pinnedTags: contentPrefs.pinnedTags,
+        pinnedTags: contentPrefs.pinnedTags.map(tag => tag.name),
         paused: contentPrefs.paused,
         hideUntagged: contentPrefs.hideUntagged,
       },

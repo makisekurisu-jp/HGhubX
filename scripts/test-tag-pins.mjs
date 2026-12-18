@@ -71,7 +71,7 @@ try {
   await page.waitForTimeout(620);
   await page.mouse.up();
   await board.locator('[data-tag-name="都市"]').waitFor();
-  assert.deepEqual(await page.evaluate(() => (JSON.parse(localStorage.getItem("hghubx_content_preferences_v1") || "{}").pinnedTags || [])), ["都市"]);
+  assert.deepEqual(await page.evaluate(() => (JSON.parse(localStorage.getItem("hghubx_content_preferences_v1") || "{}").pinnedTags || [])), [{ name: "都市", sourceId: "fixture-source" }]);
   assert.equal(await page.locator('[data-tag-name="都市"][data-pinned="true"]').count(), 2, "pinned tag should appear on the board and remain marked in its group");
   const boardChip = board.locator('[data-tag-name="都市"][data-pin-surface="board"]');
   const groupChip = page.locator('[data-tag-name="都市"][data-pin-surface="group"]');
@@ -86,7 +86,7 @@ try {
 
   await page.reload({ waitUntil: "networkidle" });
   await page.locator("[data-pin-board]").locator('[data-tag-name="都市"]').waitFor();
-  assert.deepEqual(await page.evaluate(() => (JSON.parse(localStorage.getItem("hghubx_content_preferences_v1") || "{}").pinnedTags || [])), ["都市"]);
+  assert.deepEqual(await page.evaluate(() => (JSON.parse(localStorage.getItem("hghubx_content_preferences_v1") || "{}").pinnedTags || [])), [{ name: "都市", sourceId: "fixture-source" }]);
   report.checks.push("pinned tags persist across reloads");
 
   const pinnedTarget = page.locator("[data-pin-board]").locator('[data-tag-name="都市"]');
@@ -147,7 +147,7 @@ try {
   assert.equal((await detail.locator(".a-toast").innerText()).trim(), "已置顶标签：都市", "the remaining toast must describe the final pin state");
   report.checks.push("header pin keeps the circular accent treatment and rotates to point down when pinned");
   report.checks.push("rapid pin taps replace one toast instead of stacking");
-  assert.deepEqual(await detail.evaluate(() => (JSON.parse(localStorage.getItem("hghubx_content_preferences_v1") || "{}").pinnedTags || [])), ["都市"]);
+  assert.deepEqual(await detail.evaluate(() => (JSON.parse(localStorage.getItem("hghubx_content_preferences_v1") || "{}").pinnedTags || [])), [{ name: "都市", sourceId: "fixture-source" }]);
   await detail.screenshot({ path: fileURLToPath(new URL("tag-page-pin.png", output)), animations: "disabled" });
   report.checks.push("pinning from a direct tag page persists the tag");
 

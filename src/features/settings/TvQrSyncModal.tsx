@@ -331,7 +331,7 @@ export default function TvQrSyncModal({
     history: history.map((h) => ({ id: h.id, ep: h.ep, t: h.t, dur: h.dur, at: h.at })),
     contentPreferences: {
       blockedTags: preferences.blockedTags,
-      pinnedTags: preferences.pinnedTags,
+      pinnedTags: preferences.pinnedTags.map(tag => tag.name),
       paused: preferences.paused,
       hideUntagged: preferences.hideUntagged,
     },
