@@ -8,15 +8,10 @@ pub async fn api_popular_authors(
     state: State<'_, Api>,
     page: u32,
     size: u32,
-    sort: Option<String>,
 ) -> Result<Value, String> {
     let page = page.max(1);
     let size = size.clamp(1, 100);
-    let mut payload = json!({ "page": page, "size": size });
-    if let Some(sort) = sort.filter(|v| !v.is_empty()) {
-        payload["sort"] = json!(sort);
-    }
-    match state.source_call("popularAuthors", payload).await {
+    match state.source_call("popularAuthors", json!({ "page": page, "size": size })).await {
         Ok(v) => Ok(v),
         Err(e) if e == "SRC_UNSUPPORTED:popularAuthors" => Ok(json!({
             "items": [],

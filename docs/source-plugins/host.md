@@ -14,7 +14,7 @@
 | `manifest.version`、`manifest.apiVersion` | **必须**符合三段语义化版本 `major.minor.patch`（如 `1.0.0`，不可带 `v` 前缀或仅两段，最多 32 字节且不含 `..`/`/`/`\`；允许 `-prerelease` 后缀，但自动更新比较只看前三段数字）；API 版本用字符串 `"1"` |
 | `manifest.runtime` | `kind: "quickjs"`；开发目录可用相对入口，成品 `entry: "inline"` |
 | `manifest.capabilities` | 用布尔值声明支持的模块和播放格式（`playback.qualities` 声明动态多档画质支持，不影响 v1 签名载荷；`playback.subtitles` 为保留字段，当前暂未启用）；声明与方法的关系见[方法参考](methods.md) |
-| `manifest.catalog` | 可选 `shortcuts`（最多 8 项）、`channels`（最多 24 项）；每项 `id`、`label` 非空且最多 64 字符、不含尖括号；`icon` 最多 24 字符；`sorts` 最多 16 项；频道可额外配置 `kind`、`preview`；另可选顶层 `sorts` / `authorSorts`（各最多 16 项，分别用于频道/标签页与作者目录服务端排序） |
+| `manifest.catalog` | 可选 `shortcuts`（最多 8 项）、`channels`（最多 24 项）；每项 `id`、`label` 非空且最多 64 字符、不含尖括号；`icon` 最多 24 字符；`sorts` 最多 16 项；频道可额外配置 `kind`、`preview`；另可选顶层 `sorts`（最多 16 项，用于频道/标签页/作者主页/专题详情页服务端排序）；`authorSorts` 已废弃，仅保留解析兼容、不再渲染 |
 | `manifest.links.videoIdPathPattern` | 可选；匹配当前源的 URL 路径，首个捕获组应是可用的数字影片 ID；字段最多 128 字节 |
 | `manifest.account` | 可选；声明登录/注册表单（`login`、`register`）与账号子能力（`features`）。`login.enabled` 不可为 `false`；`register.enabled: false` 可隐藏注册入口；启用且提供 `fields` 时为 1～12 项（类型支持 `text`/`email`/`tel`/`password`/`code`/`captcha`/`turnstile`，单表单最多 2 个 `code`、2 个 `captcha`、1 个 `turnstile`），`name` 须为 1～40 位 ASCII 标识符且禁保留键（`__proto__`/`prototype`/`constructor`/`fields`/`challenges`/`expectedUserId`/`expectedOrigin`/`credentialOrigin`），`code` 须声明指向 `text`/`email`/`tel` 的 `targetField`（`cooldownSecs` 限 10～600），`confirmOf` 仅可用于 `password` 且不可自引用/循环，UI 文案不含 `<`/`>` 与控制字符，`autoComplete` 须在白名单内；`features` 含 `favorites`/`history`/`following`/`profile`（默认全 `true`）；`turnstile` 当前为预留槽位 |
 | `manifest.media.imageDecrypt` | 可选；仅在封面实际需要解密或剥离伪装前缀时使用。支持 `aes-128-cbc`（16 字节 `key`+`iv`）、`aes-128-ecb`（16 字节 `key`）、`aes-256-cbc`（32 字节 `key`+16 字节 `iv`）、`aes-256-ecb`（32 字节 `key`）、`xor`（重复异或 1～256 字节 `key`，可选 `keyEncoding: "utf8" \| "hex" \| "base64"`、`offset` 0～65536、`limit` 1～16777216）、`prefix-strip`（固定剥离 `stripBytes` 1～65536 字节，或省略 `stripBytes` 时在前 `maxScanBytes` 16～4096 字节内按图片魔数扫描）及 `magic-scan`（扫描前 16～4096 字节定位 JPEG/PNG/WebP/GIF/AVIF/HEIF 魔数）；AES 未声明 `keyEncoding` 时沿用既有 16/32 字节 ASCII 或 Base64/Base64URL 解码，声明 `keyEncoding` 时按对应编码校验 |
@@ -31,10 +31,10 @@
 顶层 `catalog.sorts` 用同一形状与同一上限声明列表排序选项：源声明时标准版频道页右上角漏斗菜单显示
 声明的选项（显示名用声明的 `name`，不翻译），请求 `category` 时通过独立可选字段 `order` 传入当前
 排序 key，频道二级分类仍走 `sort` 互不冲突；未声明时省略 `order`，漏斗菜单保持原有的本地指标排序。
-顶层 `catalog.authorSorts` 用同一形状与同一上限声明作者排序选项：源声明时作者目录页右上角排序菜单显示
-声明的选项（显示名用声明的 `name`，不翻译），请求 `popularAuthors` 时通过可选字段 `sort` 传入当前排序
-key；未声明时省略 `sort`，作者目录保持默认顺序。源声明顶层 `catalog.sorts` 时，标准版标签页的排序菜单
-同样显示声明的选项，选中后把该 key 作为 `tagVideos` 的 `sort` 传入。
+顶层 `catalog.authorSorts` 已废弃：仍按同一形状与同一上限解析校验以兼容旧包，但作者目录页不再渲染
+服务端排序菜单，请求 `popularAuthors` 时不再传入 `sort`，目录保持客户端按粉丝数排序。源声明顶层
+`catalog.sorts` 时，标准版标签页、作者主页与专题详情页的排序菜单同样显示声明的选项，选中后把该 key
+分别作为 `tagVideos`、`userVideos`、`topic` 的 `sort` 传入（含默认项）；未声明时省略 `sort`。
 源可实现可选 `categories()` 返回运行时分类列表（`{ items: { id, name }[] }`）：`capabilities.catalog.categories`
 启用时标准版分类总览调用它，在频道区块前另列「全部分类」，点选某项后把该项 `id` 作为 `category` 的 `cate`
 进入已有频道页；未实现时宿主返回 `supported: false`，总览保持 manifest 频道不变。实现该方法的源无需在

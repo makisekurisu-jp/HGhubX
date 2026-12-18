@@ -231,8 +231,23 @@ export function TopicsPage({ onBack, wide }: { onBack: () => void; wide: boolean
 
 /* ================= 专题详情页 ================= */
 export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: string; onBack: () => void; wide: boolean }) {
+  const locale = useLocale();
   const { push } = useNavigationActions();
-  const { lineEpoch, capabilities } = useSourceState();
+  const { lineEpoch, capabilities, activeSource } = useSourceState();
+  // Server list sorts (catalog.sorts): when the source declares them, the
+  // topic page offers them in the header menu (TagPage pattern).
+  const listSorts = useMemo<ServerSortOption[]>(
+    () => (activeSource?.catalog?.sorts ?? []).map((sort) => resolveCatalogSortTab(sort, tr)).filter((tab) => tab.key),
+    [activeSource?.catalog?.sorts, locale],
+  );
+  const hasListSorts = listSorts.length > 0;
+  const defaultOrderSort = hasListSorts ? catalogSortDefaultKey(activeSource?.catalog?.sorts) : "";
+  const sortScope = `${activeSource?.id ?? ""}:${slug}`;
+  const [orderSelection, setOrderSelection] = useState<{ scope: string; key: string } | null>(null);
+  // A choice from another topic/source or a removed sort key falls back to the default.
+  const rawOrderSort = orderSelection?.scope === sortScope ? orderSelection.key : defaultOrderSort;
+  const effectiveOrderSort = listSorts.some((option) => option.key === rawOrderSort) ? rawOrderSort : defaultOrderSort;
+  const serverSort = hasListSorts && effectiveOrderSort ? effectiveOrderSort : undefined;
   const { preferences, blockReason } = useContentPreferences();
   const filtering = !preferences.paused && (preferences.blockedTags.length > 0 || preferences.hideUntagged);
   const blockReasonRef = useRef(blockReason);
@@ -270,7 +285,7 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
       ? { ...previous, topic: null, related: [], videos: [], page: 0, pages: 1, total: 0, loading: true, loadingMore: false, error: "" }
       : { ...previous, loading: false, loadingMore: true, error: "" });
     try {
-      const data = await api.topic(slug, page, 20);
+      const data = await api.topic(slug, page, 20, serverSort);
       if (token !== sequence.current) return;
       const incoming = data?.videos?.items ?? [];
       if (filteringRef.current && incoming.length > 0) {
@@ -306,12 +321,19 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
     } finally {
       if (token === sequence.current) busy.current = false;
     }
-  }, [slug, lineEpoch]);
+  }, [slug, lineEpoch, serverSort]);
 
   const loadMore = () => {
     const current = stateRef.current;
     if (current.loading || current.loadingMore || current.page >= current.pages) return;
     void load(current.page + 1);
+  };
+
+  const changeOrderSort = (value: string) => {
+    if (value === effectiveOrderSort) return;
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+    setOrderSelection({ scope: sortScope, key: value });
+    // The load effect re-runs when the sort changes and reloads from page 1.
   };
 
   useEffect(() => {
@@ -347,6 +369,10 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
             <h1 className="text-[17px] font-bold text-on leading-tight truncate" title={topic?.title || name}>{topic?.title || name}</h1>
             <div className="text-[12px] text-mut leading-tight mt-0.5">{loading ? tr("common.loading") : tr("discover.loadedTitles", videos.length, total)}</div>
           </div>
+          {hasListSorts && (
+            <VideoSortMenu value="default" direction="desc" onChange={() => {}}
+              serverOptions={listSorts} serverValue={effectiveOrderSort} onServerChange={changeOrderSort} />
+          )}
           {capabilities.search && <Button onClick={() => setSearching(true)} aria-label={tr("common.search")} className="ios-nav-btn"><ISearch size={18} /></Button>}
         </div>
       </div>
@@ -384,7 +410,7 @@ export function TopicPage({ slug, name, onBack, wide }: { slug: string; name: st
             <ErrorRecoveryActions variant="surface" error={error} onRetry={() => void load(1, true)} className="mt-3" />
           </Empty>
         ) : videos.length ? (
-          <Masonry videos={videos} scopeKey={slug} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: topic?.title || name })} />
+          <Masonry videos={videos} scopeKey={hasListSorts ? `${slug}:${effectiveOrderSort}` : slug} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map((x) => x.id), index: visible.findIndex((x) => x.id === v.id), title: topic?.title || name })} />
         ) : (
           <Empty icon={<TopicIcon size={26} />} title={tr("category.noContent")} action={tr("common.refresh")} onAction={() => void load(1, true)} />
         )}

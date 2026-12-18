@@ -1,15 +1,15 @@
 import { Button, Surface } from "../../shared/ui/ios/controls";
 import { Loader } from "../../shared/ui/ios/effects";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, fmt } from "../../shared/api/api";
+import { api, catalogSortDefaultKey, fmt } from "../../shared/api/api";
 import type { Paged, UserProfile, VideoCard } from "../../shared/api/types";
 import { useAccount, useAccountScope, useNavigationActions, useSourceState, useToast } from "../../shared/model/store";
 import { useContentPreferences } from "../../shared/model/contentPreferences";
 import { usePaginatedList } from "../../shared/lib/usePaginatedList";
 import { useAutoLoadMore } from "../../shared/lib/useAutoLoadMore";
 import { Masonry } from "../../shared/ui/cards";
-import { VideoSortMenu } from "../../shared/ui/VideoSortMenu";
-import { sortVideosByMetric, type VideoSortDirection, type VideoSortMetric } from "../../shared/model/videoSort";
+import { VideoSortMenu, type ServerSortOption } from "../../shared/ui/VideoSortMenu";
+import { resolveCatalogSortTab, sortVideosByMetric, type VideoSortDirection, type VideoSortMetric } from "../../shared/model/videoSort";
 import { WorkStatusMenu, type WorkStatus } from "./WorkStatusMenu";
 import { InplaceSearch, useInplaceSearchShortcut } from "../search/InplaceSearch";
 import { Avatar, Empty, PosterGridSkeleton } from "../../shared/ui/ui";
@@ -17,7 +17,7 @@ import { ErrorRecoveryActions } from "../../shared/ui/ErrorRecoveryActions";
 import { HorizontalShelf } from "../../shared/ui/HorizontalShelf";
 import { ScrollEdgeButtons } from "../../shared/ui/ScrollEdgeButtons";
 import { IBack, IChevronDown, IGrid, IHeart, ISearch, IUser } from "../../shared/ui/icons";
-import { formatI18nList, tr } from "../../shared/i18n";
+import { formatI18nList, tr, useLocale } from "../../shared/i18n";
 import {
   CREATOR_FETCH_CONCURRENCY,
   buildUserCacheScope,
@@ -201,6 +201,7 @@ export function UserPage({ id, name, onBack, wide }: { id: number; name?: string
 }
 
 function UserContent({ id, name, onBack, wide }: { id: number; name?: string; onBack: () => void; wide: boolean }) {
+  const locale = useLocale();
   const { push } = useNavigationActions();
   const toast = useToast();
   const { followSet, setFollowing, toggleFollowLocal, actionPending, accountScope, user, setLoginOpen } = useAccount();
@@ -220,15 +221,27 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
   const mounted = useRef(false);
   const followVersion = useRef(0);
   const forceWorksRef = useRef(false);
+  // Server list sorts (catalog.sorts): when the source declares them, the
+  // profile offers them next to the local metric menu (TagPage pattern).
+  const listSorts = useMemo<ServerSortOption[]>(
+    () => (activeSource?.catalog?.sorts ?? []).map((sort) => resolveCatalogSortTab(sort, tr)).filter((tab) => tab.key),
+    [activeSource?.catalog?.sorts, locale],
+  );
+  const hasListSorts = listSorts.length > 0;
+  const defaultOrderSort = hasListSorts ? catalogSortDefaultKey(activeSource?.catalog?.sorts) : "";
+  const [orderSort, setOrderSort] = useState(defaultOrderSort);
+  // A choice from another source or a removed sort key falls back to the default.
+  const effectiveOrderSort = listSorts.some((option) => option.key === orderSort) ? orderSort : defaultOrderSort;
+  const serverSort = hasListSorts && effectiveOrderSort ? effectiveOrderSort : undefined;
   const request = useCallback((page: number) => {
     if (page === 1) {
       const force = forceWorksRef.current;
       forceWorksRef.current = false;
-      return fetchCachedUserVideosPage1(cacheScope, id, force);
+      return fetchCachedUserVideosPage1(cacheScope, id, force, serverSort);
     }
-    return api.userVideos(id, page, 20);
-  }, [cacheScope, id]);
-  const state = useUserVideos(true, `${cacheScope}:${id}`, request);
+    return api.userVideos(id, page, 20, serverSort);
+  }, [cacheScope, id, serverSort]);
+  const state = useUserVideos(true, `${cacheScope}:${id}:${serverSort ?? ""}`, request);
   const forceReloadWorks = useCallback(() => {
     forceWorksRef.current = true;
     void state.loadMore(true);
@@ -245,15 +258,16 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
   const metricLoadingRef = useRef(false);
   const metricSequence = useRef(0);
 
-  const loadAllWorks = useCallback(async () => {
+  const loadAllWorks = useCallback(async (sortOverride?: string) => {
     if (metricLoaded.current || metricLoadingRef.current) return;
+    const sort = sortOverride ?? serverSort;
     metricLoadingRef.current = true;
     const token = ++metricSequence.current;
     setMetricLoading(true);
     setMetricError("");
     let all: VideoCard[] = [];
     try {
-      const first = await api.userVideos(id, 1, USER_METRIC_PAGE_SIZE);
+      const first = await api.userVideos(id, 1, USER_METRIC_PAGE_SIZE, sort);
       if (metricSequence.current !== token) return;
       const pages = Math.max(1, first?.pagination?.pages || 1);
       const requested = Math.min(pages, USER_METRIC_MAX_PAGES);
@@ -261,7 +275,7 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
       for (let start = 2; start <= requested; start += 4) {
         const batch: Promise<Awaited<ReturnType<typeof api.userVideos>>>[] = [];
         for (let page = start; page < Math.min(start + 4, requested + 1); page += 1) {
-          batch.push(api.userVideos(id, page, USER_METRIC_PAGE_SIZE));
+          batch.push(api.userVideos(id, page, USER_METRIC_PAGE_SIZE, sort));
         }
         const results = await Promise.all(batch);
         if (metricSequence.current !== token) return;
@@ -282,7 +296,7 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
         setMetricLoading(false);
       }
     }
-  }, [id]);
+  }, [id, serverSort]);
 
   useEffect(() => () => { metricSequence.current++; }, []);
 
@@ -369,6 +383,27 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
     setWorkStatus(value);
     if (value !== "all" && !metricLoaded.current) void loadAllWorks();
   };
+  const changeOrderSort = (value: string) => {
+    if (value === effectiveOrderSort) return;
+    if (state.scroller.current) state.scroller.current.scrollTop = 0;
+    setOrderSort(value);
+    setMetricVisible(20);
+    // The full-list snapshot was fetched in the old server order; drop it and
+    // fall back to the server order (the local metric menu stays available).
+    metricSequence.current++;
+    metricLoadingRef.current = false;
+    metricLoaded.current = false;
+    setMetricItems(null);
+    setMetricLoading(false);
+    setMetricError("");
+    if (metricSort !== "default") {
+      setMetricSort("default");
+      setMetricDirection("desc");
+    }
+    // The paginated list reloads from page 1 via its reset key; a status
+    // filter still needs the full list, refetched in the new server order.
+    if (workStatus !== "all") void loadAllWorks(value);
+  };
 
   const isOwnProfile = user?.id === id;
   const canFollow = !isOwnProfile && (!capabilities.account || accountFeatures.following);
@@ -443,7 +478,11 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
       {profile?.sign && <details className="group mt-3 text-[13px] text-mut"><summary className="cursor-pointer min-h-11 flex items-center gap-2 text-on">{tr("account.creatorBio")}<IChevronDown size={16} className="group-open:rotate-180" /></summary><p className="select-text leading-relaxed whitespace-pre-wrap break-words">{profile.sign}</p></details>}
       <div className="mt-4 mb-2.5 flex items-center gap-2">
         <WorkStatusMenu total={worksTotal} status={workStatus} counts={statusCounts} onChange={changeWorkStatus} />
-        <VideoSortMenu className="ml-auto" value={metricSort} direction={metricDirection} onChange={changeMetricSort} />
+        {hasListSorts && (
+          <VideoSortMenu className="ml-auto" value="default" direction="desc" onChange={() => {}}
+            serverOptions={listSorts} serverValue={effectiveOrderSort} onServerChange={changeOrderSort} />
+        )}
+        <VideoSortMenu className={hasListSorts ? "" : "ml-auto"} value={metricSort} direction={metricDirection} onChange={changeMetricSort} />
       </div>
       {worksLoading && !works.length ? <PosterGridSkeleton count={wide ? 10 : 6} wide={wide} />
         : worksError && !works.length ? (
@@ -451,7 +490,7 @@ function UserContent({ id, name, onBack, wide }: { id: number; name?: string; on
             <ErrorRecoveryActions variant="surface" error={worksError} onRetry={() => void (needsAllWorks ? loadAllWorks() : forceReloadWorks())} className="mt-3" />
           </Empty>
         )
-        : visibleWorks.length ? <Masonry videos={visibleWorks} scopeKey={`user-works:${id}:${metricSort}:${metricDirection}:${workStatus}`} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map(x => x.id), index: visible.findIndex(x => x.id === v.id), title: profile?.nickname || name || tr("account.userWorks") })} />
+        : visibleWorks.length ? <Masonry videos={visibleWorks} scopeKey={`user-works:${id}:${metricSort}:${metricDirection}:${workStatus}${hasListSorts ? `:${effectiveOrderSort}` : ""}`} wide={wide} onOpen={(v, visible) => push({ kind: "feed", videoIds: visible.map(x => x.id), index: visible.findIndex(x => x.id === v.id), title: profile?.nickname || name || tr("account.userWorks") })} />
         : <Empty icon={<IGrid size={26} />} title={tr("account.noWorksYet")}
           action={workStatus !== "all" ? tr("common.clearFilter") : tr("common.refresh")}
           onAction={() => {

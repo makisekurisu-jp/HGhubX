@@ -137,9 +137,9 @@ export function fetchCachedUserStats(scope: string, id: number, force = false): 
   return statsCache.fetch(`${scope}:${id}`, () => api.userStats(id), force);
 }
 
-/** Fetch page 1 of a creator's works using a 60s scoped LRU cache and single-flight deduplication. */
-export function fetchCachedUserVideosPage1(scope: string, id: number, force = false): Promise<Paged<VideoCard>> {
-  return videosPage1Cache.fetch(`${scope}:${id}`, () => api.userVideos(id, 1, 20), force);
+/** Fetch page 1 of a creator's works using a 60s scoped LRU cache and single-flight deduplication; each server sort key caches separately. */
+export function fetchCachedUserVideosPage1(scope: string, id: number, force = false, sort?: string): Promise<Paged<VideoCard>> {
+  return videosPage1Cache.fetch(`${scope}:${id}:${sort ?? ""}`, () => api.userVideos(id, 1, 20, sort), force);
 }
 
 /** Fetch page 1 of the following feed using a 60s scoped LRU cache and single-flight deduplication. */

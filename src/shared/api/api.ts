@@ -346,7 +346,9 @@ export const api = {
 
   feed: (page = 1, size = 20) => call<Paged<VideoCard>>("api_feed", { page, size }),
   topics: () => call<{ items: TopicCard[] }>("api_topics"),
-  topic: (slug: string, page = 1, size = 20) => call<TopicDetail>("api_topic", { slug, page, size }),
+  /** `sort` is the optional list sort key (`catalog.sorts`); omitted when the source declares none. */
+  topic: (slug: string, page = 1, size = 20, sort?: string) =>
+    call<TopicDetail>("api_topic", { slug, page, size, ...(sort ? { sort } : {}) }),
   tags: () => call<{ categories: TagGroup[] }>("api_tags"),
   hotTags: () => call<{ items: HotTagItem[] }>("api_hot_tags"),
   /** Runtime categories; `supported: false` when the plugin does not implement `categories()`. */
@@ -430,11 +432,13 @@ export const api = {
     call<Paged<Post>>("api_post_category", { route, page, size, sort: sort ?? null }),
   related: (id: number) => call<{ items: VideoCard[] }>("api_related", { id }),
   following: (page = 1, size = 20) => call<Paged<VideoCard>>("api_following", { page, size }),
-  popularAuthors: (page = 1, size = 100, sort?: string) =>
-    call<UserDirectory>("api_popular_authors", { page, size, ...(sort ? { sort } : {}) }),
+  popularAuthors: (page = 1, size = 100) =>
+    call<UserDirectory>("api_popular_authors", { page, size }),
   user: (id: number) => call<UserProfile>("api_user", { id }),
   userStats: (id: number) => call<{ user_id: number; like_count: number; following: number; followers: number; video_count: number; post_count: number }>("api_user_stats", { id }),
-  userVideos: (id: number, page = 1, size = 20) => call<Paged<VideoCard>>("api_user_videos", { id, page, size }),
+  /** `sort` is the optional list sort key (`catalog.sorts`); omitted when the source declares none. */
+  userVideos: (id: number, page = 1, size = 20, sort?: string) =>
+    call<Paged<VideoCard>>("api_user_videos", { id, page, size, ...(sort ? { sort } : {}) }),
   like: (id: number, ep: number, on: boolean, identity?: AccountIdentity) => call<unknown>("api_like", { id, ep, on, ...accountIdentityArgs(identity) }),
   collect: (id: number, on: boolean, identity?: AccountIdentity) => call<unknown>("api_collect", { id, on, ...accountIdentityArgs(identity) }),
   follow: (uid: number, on: boolean, identity?: AccountIdentity) => call<unknown>("api_follow", { uid, on, ...accountIdentityArgs(identity) }),
@@ -788,9 +792,9 @@ export type CatalogShortcut = {
 export type SourceCatalogConfig = {
   shortcuts?: CatalogShortcut[];
   channels?: CatalogChannel[];
-  /** List sort options shown in the channel sort menu; undeclared sources keep the local metric menu. */
+  /** List sort options shown in the channel/tag/author-profile/topic sort menus; undeclared sources keep the local metric menu. */
   sorts?: CatalogSort[];
-  /** Author sort options shown in the authors directory menu; undeclared sources keep the default order. */
+  /** @deprecated Parsed for compatibility only; the authors directory no longer renders server sorts. */
   authorSorts?: CatalogSort[];
 };
 
